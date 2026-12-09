@@ -18,6 +18,7 @@
 #    WQM_Sonde_Maintenance_Form$uniquerowid --> formrepeat$parentrowid
 #    formrepeat$uniquerowid                 --> <probe sheet>$parentrowid
 # =============================================================================
+<img width="2497" height="1248" alt="{9C2D4991-EB84-4347-9501-A26A5093C3D3}" src="https://github.com/user-attachments/assets/0c01b925-7d58-475c-b799-3d63f5f68078" />
 
 
 # ---- SETTINGS (optional) ----------------------------------------------------
