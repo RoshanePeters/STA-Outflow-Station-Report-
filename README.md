@@ -29,7 +29,7 @@ data_source <- "arcgis"
 # Live connection details (the client ID is not a secret - it just identifies this app)
 portal_url  <- "https://geoportal.sfwmd.gov/portal"
 service_url <- "https://geoportal.sfwmd.gov/hosted/rest/services/Hosted/survey123_83903f84088f4f24988097a39ba270eb_results/FeatureServer"
-client_id   <- "VzPZwSOvKTbwd5k8"
+client_id   <- "ClientID"
 
 # Stay signed in between runs (up to 2 weeks) so you aren't asked every time.
 # The sign-in is saved privately in your Windows user profile, not in this folder.
