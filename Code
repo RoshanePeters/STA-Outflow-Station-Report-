@@ -1,0 +1,219 @@
+# =============================================================================
+# STA Outflow Weekly Report: Preliminary TPO4 + DBHYDRO Insights flow
+# -----------------------------------------------------------------------------
+# What it does
+#   1. Reads the newest "STA_Outflow_Preliminary_Results*.xlsx" in input_dir
+#   2. Reads every DBHYDRO Insights flow export ("sfwmd-data-*.csv" or the
+#      .zip it comes in) in input_dir
+#   3. Makes one flow graph per project (DBH_PROJECT_CODE), one line per station
+#   4. Saves ONE Excel sheet: TPO4 table on the left,
+#      each project's flow graph on the right next to its rows
+#
+# Monday routine
+#   - Drop the WQ pull and the Insights flow export(s) into input_dir
+#   - Source this script
+# =============================================================================
+
+# ---- Settings ---------------------------------------------------------------
+input_dir  <- "Placeholder"
+output_dir <- input_dir
+days_back  <- 30                                           # flow window
+
+# WQ station -> DBHYDRO flow station.
+# Anything NOT listed here is matched automatically: STATION + "_P" (pump),
+# then STATION + "_C" (culvert), then "_S" (spillway) - whichever is in the
+# flow download. Add a line only when the names actually differ.
+station_overrides <- c(
+  "ENR012" = "G251_P"
+)
+
+# Projects to split into more than one graph (stations listed per graph).
+# Any project not listed here gets a single graph with all its stations.
+graph_splits <- list(
+  STA5 = list(c("G344A", "G344B", "G344C", "G344D", "G344E", "G344F"),
+              c("G344G", "G344H", "G344I", "G344J", "G344K"))
+)
+
+# Column headers to rename in the Excel output (original = new)
+rename_cols <- c("DBH_PROJECT_CODE" = "Project Code",
+                 "SAMP_COMMENT_NR"  = "Samp Comment")
+
+# ---- Packages ---------------------------------------------------------------
+# (use your smart_install() here if a package is missing)
+pkgs <- c("readxl", "dplyr", "ggplot2", "scales", "openxlsx")
+invisible(lapply(pkgs, library, character.only = TRUE))
+
+# ---- 1. Water quality -------------------------------------------------------
+wq_file <- list.files(input_dir, pattern = "^STA_Outflow_Preliminary_Results.*\\.xlsx$",
+                      full.names = TRUE)
+if (length(wq_file) == 0) stop("No STA_Outflow_Preliminary_Results*.xlsx found in input_dir")
+wq_file <- wq_file[which.max(file.mtime(wq_file))]
+message("WQ file: ", basename(wq_file))
+
+wq <- read_excel(wq_file) %>%
+  mutate(SAMPLE_DAY = as.Date(COLLECT_DATE))
+
+# ---- 2. Flow (DBHYDRO Insights exports) -------------------------------------
+zips <- list.files(input_dir, pattern = "^sfwmd-data.*\\.zip$", full.names = TRUE)
+unzip_dir <- file.path(tempdir(), "insights_flow")
+unlink(unzip_dir, recursive = TRUE)                # clear anything from an earlier run
+dir.create(unzip_dir, showWarnings = FALSE)
+for (z in zips) unzip(z, exdir = unzip_dir, overwrite = TRUE)
+
+flow_files <- c(list.files(input_dir, pattern = "^sfwmd-data.*\\.csv$", full.names = TRUE),
+                list.files(unzip_dir, pattern = "\\.csv$", full.names = TRUE, recursive = TRUE))
+# Newest download first (Insights names files sfwmd-data-YYYYMMDDHHMM), so when
+# old and new downloads overlap, the newest value for each day is the one kept.
+# Old downloads can stay in the folder.
+flow_files <- flow_files[order(basename(flow_files), decreasing = TRUE)]
+
+read_insights <- function(f) {
+  # Insights files start with a block of "#" comment lines, then a normal CSV
+  d <- read.csv(f, comment.char = "#", stringsAsFactors = FALSE, strip.white = TRUE)
+  d[d$PARAMETER == "FLOW", c("STATION", "TIMESTAMP", "VALUE", "QUALITY_CODE")]
+}
+
+if (length(flow_files) > 0) {
+  flow <- bind_rows(lapply(flow_files, read_insights)) %>%
+    transmute(FLOW_STATION = STATION,
+              DATE         = as.Date(TIMESTAMP),
+              FLOW_CFS     = as.numeric(VALUE),
+              QUALITY_CODE) %>%
+    distinct(FLOW_STATION, DATE, .keep_all = TRUE)
+} else {
+  flow <- data.frame(FLOW_STATION = character(), DATE = as.Date(character()),
+                     FLOW_CFS = numeric(), QUALITY_CODE = character())
+}
+loaded <- sort(unique(flow$FLOW_STATION))
+message("Flow stations loaded: ", paste(loaded, collapse = ", "))
+
+# Match each WQ station to a flow station
+pick_flow <- function(st) {
+  if (st %in% names(station_overrides)) return(unname(station_overrides[st]))
+  cand <- paste0(st, c("_P", "_C", "_S"))
+  hit  <- cand[cand %in% loaded]
+  if (length(hit)) hit[1] else NA_character_
+}
+station_key <- wq %>%
+  distinct(DBH_PROJECT_CODE, STATION) %>%
+  mutate(FLOW_STATION = vapply(STATION, pick_flow, character(1)))
+
+no_match <- station_key$STATION[is.na(station_key$FLOW_STATION)]
+if (length(no_match)) message("No flow found for: ", paste(no_match, collapse = ", "),
+                              "  (add to station_overrides if it uses another name)")
+
+# Attach WQ station + project to the flow records
+flow <- flow %>%
+  inner_join(filter(station_key, !is.na(FLOW_STATION)), by = "FLOW_STATION",
+             relationship = "many-to-many") %>%
+  mutate(LABEL = ifelse(STATION %in% names(station_overrides),
+                        paste0(STATION, " (", FLOW_STATION, ")"), STATION))
+
+# Graph window
+end_date   <- if (nrow(flow)) max(flow$DATE) else Sys.Date()
+start_date <- end_date - days_back
+flow <- filter(flow, DATE >= start_date, DATE <= end_date)
+
+# ---- 3. Flow graphs (one per project, or per group for split projects) ----------------------------------------
+palette_12 <- c("#2E6FB7", "#D9822B", "#3A9E5A", "#C2413B", "#7B5AA6", "#8C6D4F",
+                "#D16BA5", "#6B6B6B", "#A3A13A", "#2FA4B5", "#1F3F73", "#E0B33A")
+
+img_w <- 8; img_h <- 4      # inches, as placed in Excel
+img_dir <- file.path(tempdir(), "flow_png")
+dir.create(img_dir, showWarnings = FALSE)
+
+make_flow_png <- function(proj, keep = NULL, part = "") {
+  w  <- filter(wq,   DBH_PROJECT_CODE == proj)
+  fl <- filter(flow, DBH_PROJECT_CODE == proj)
+  if (!is.null(keep)) { w <- filter(w, STATION %in% keep); fl <- filter(fl, STATION %in% keep) }
+  stations <- sort(unique(w$STATION))
+  cols     <- setNames(rep_len(palette_12, length(stations)), stations)
+  labels   <- setNames(stations, stations)
+  lab_map  <- distinct(fl, STATION, LABEL)
+  labels[lab_map$STATION] <- lab_map$LABEL
+  missing  <- setdiff(stations, unique(fl$STATION))
+  
+  if (nrow(fl)) {
+    p <- ggplot(fl, aes(DATE, FLOW_CFS, colour = STATION)) +
+      geom_vline(xintercept = unique(w$SAMPLE_DAY), colour = "grey75", linetype = "dashed") +
+      geom_line(linewidth = 0.9) +
+      geom_point(size = 1.1) +
+      scale_colour_manual(values = cols, labels = labels, name = NULL) +
+      # at least 0-10 cfs so near-zero flow reads as "no flow", not a spike
+      scale_y_continuous(labels = label_comma(), breaks = function(l) pretty(l, n = 5),
+                         limits = c(0, max(10, max(fl$FLOW_CFS, na.rm = TRUE))),
+                         expand = expansion(mult = c(0.02, 0.08)))
+  } else {
+    p <- ggplot() +
+      annotate("text", x = start_date + days_back / 2, y = 0.5, colour = "grey45",
+               label = "No flow data loaded for this project") +
+      scale_y_continuous(limits = c(0, 1), breaks = NULL)
+  }
+  p <- p +
+    scale_x_date(limits = c(start_date, end_date), date_breaks = "3 days", date_labels = "%b %d") +
+    labs(title = paste0(proj, part, ": Mean daily flow (cfs)"),
+         subtitle = paste0(format(start_date, "%b %d"), " to ", format(end_date, "%b %d, %Y"),
+                           "  |  dashed lines = sampling days",
+                           if (nrow(fl) && length(missing))
+                             paste0("  |  no flow loaded: ", paste(missing, collapse = ", ")) else ""),
+         x = NULL, y = "cfs") +
+    theme_minimal(base_size = 10) +
+    theme(panel.grid.minor = element_blank(), legend.position = "top",
+          plot.title = element_text(face = "bold"),
+          plot.subtitle = element_text(colour = "grey40", size = 8),
+          plot.background = element_rect(fill = "white", colour = "black", linewidth = 0.8),
+          plot.margin = margin(8, 12, 8, 8))
+  
+  f <- file.path(img_dir, paste0(proj, gsub("[^A-Za-z0-9]", "", part), ".png"))
+  ggsave(f, p, width = img_w, height = img_h, dpi = 150, bg = "white")
+  f
+}
+
+# ---- 4. Excel: TPO4 table on the left, flow graphs on the right --------------
+out_tbl <- read_excel(wq_file)                      # original columns, original order
+proj_col <- out_tbl$DBH_PROJECT_CODE                # keep for graph placement
+cc       <- which(names(out_tbl) == "SAMP_COMMENT_NR")
+names(out_tbl)[names(out_tbl) %in% names(rename_cols)] <-
+  rename_cols[names(out_tbl)[names(out_tbl) %in% names(rename_cols)]]
+
+wb <- createWorkbook()
+sh <- "STA Outflow Prelim + Flow"
+addWorksheet(wb, sh, gridLines = TRUE)
+writeData(wb, sh, out_tbl, headerStyle = createStyle(textDecoration = "bold",
+                                                     fgFill = "#DCE6F1", border = "bottom"))
+addStyle(wb, sh, createStyle(numFmt = "mm/dd/yyyy hh:mm"),
+         rows = 2:(nrow(out_tbl) + 1), cols = which(names(out_tbl) == "COLLECT_DATE"))
+freezePane(wb, sh, firstRow = TRUE)
+addFilter(wb, sh, rows = 1, cols = seq_along(out_tbl))
+setColWidths(wb, sh, cols = seq_along(out_tbl), widths = pmax(nchar(names(out_tbl)) + 3, 10))
+setColWidths(wb, sh, cols = which(names(out_tbl) == "COLLECT_DATE"), widths = 17)
+setColWidths(wb, sh, cols = cc, widths = 45)
+# Keep long comments inside their column (wrap + fixed row height = clipped,
+# full text still visible in the formula bar) so they don't run under the graphs
+addStyle(wb, sh, createStyle(wrapText = TRUE, valign = "top"),
+         rows = 2:(nrow(out_tbl) + 1), cols = cc, stack = TRUE)
+setRowHeights(wb, sh, rows = 1:(nrow(out_tbl) + 1), heights = 15)
+
+# Place each project's graph next to that project's first row; if graphs would
+# overlap (short projects), push the next one down.
+img_col   <- ncol(out_tbl) + 1                    # graphs start right after the last table column
+rows_per  <- ceiling(img_h * 72 / 15) + 2         # ~15 pt default row height
+next_free <- 1
+for (proj in unique(proj_col)) {
+  first_row <- min(which(proj_col == proj)) + 1
+  groups    <- if (proj %in% names(graph_splits)) graph_splits[[proj]] else list(NULL)
+  for (g in groups) {
+    part <- ""
+    if (!is.null(g)) part <- paste0(" (", g[1], " to ", g[length(g)], ")")
+    start_row <- max(first_row, next_free)
+    insertImage(wb, sh, make_flow_png(proj, g, part), startRow = start_row, startCol = img_col,
+                width = img_w, height = img_h, units = "in")
+    next_free <- start_row + rows_per
+  }
+}
+
+stamp    <- format(Sys.Date(), "%Y%m%d")
+xlsx_out <- file.path(output_dir, paste0("STA_Outflow_Prelim_with_Flow_", stamp, ".xlsx"))
+saveWorkbook(wb, xlsx_out, overwrite = TRUE)
+message("Saved: ", xlsx_out)
+
