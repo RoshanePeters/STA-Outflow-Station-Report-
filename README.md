@@ -3,7 +3,7 @@
 An R script that combines weekly preliminary water quality results with recent flow data for the Stormwater Treatment Areas (STAs). It produces one formatted Excel report, replacing a manual Monday workflow of pulling data, matching stations and building flow graphs by hand.
 
 <img width="2154" height="1024" alt="{EA0465AB-0391-40E3-8A1A-E01BEA5D9029}" src="https://github.com/user-attachments/assets/569771a3-a037-4921-bd0e-a39783a95591" />
-Associated Visual 
+Associated Visual with interactable map
 <img width="2285" height="1247" alt="{1D0DD496-3407-456D-9F82-5263F44D175A}" src="https://github.com/user-attachments/assets/13ae30c7-316e-46c0-82b1-cff7dc22bfeb" />
 
 ## Purpose
