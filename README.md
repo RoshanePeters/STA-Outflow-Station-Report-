@@ -5,6 +5,7 @@ An R script that combines weekly preliminary water quality results with recent f
 <img width="2154" height="1024" alt="{EA0465AB-0391-40E3-8A1A-E01BEA5D9029}" src="https://github.com/user-attachments/assets/569771a3-a037-4921-bd0e-a39783a95591" />
 Associated Visual with interactable map
 <img width="2285" height="1247" alt="{1D0DD496-3407-456D-9F82-5263F44D175A}" src="https://github.com/user-attachments/assets/13ae30c7-316e-46c0-82b1-cff7dc22bfeb" />
+<img width="2290" height="1127" alt="image" src="https://github.com/user-attachments/assets/2a1ae53e-b850-4d18-a6a7-8e028fc8650a" />
 
 ## Purpose
 
